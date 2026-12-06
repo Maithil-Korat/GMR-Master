@@ -1,0 +1,9 @@
+.env
+*.db
+*.db-wal
+*.db-shm
+*.log
+*.log.*
+__pycache__/
+.~lock.*
+catalog_export_*.xlsx
