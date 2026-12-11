@@ -19,7 +19,7 @@ except ImportError:
 REQUEST_TIMEOUT_MS = int(os.environ.get("GMR_TIMEOUT_MS", "90000"))
 ENV_KEY = "GEMINI_API_KEY"
 
-FAST_MODEL = os.environ.get("GMR_FAST_MODEL", "gemini-3.5-flash-lite")
+FAST_MODEL = os.environ.get("GMR_FAST_MODEL", "gemini-2.5-flash")
 MAIN_MODEL = os.environ.get("GMR_MAIN_MODEL", "gemini-2.5-flash")
 MAX_WORKERS = int(os.environ.get("GMR_MAX_WORKERS", "10"))
 

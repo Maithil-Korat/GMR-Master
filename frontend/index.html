@@ -306,26 +306,20 @@ async function api(path, opts = {}) {
 const getJSON = async (p, o) => (await api(p, o)).json();
 
 function App() {
-  const [file, setFile] = useState(() => {
-    try { return JSON.parse(localStorage.getItem("gmr_file")); }
-    catch { return null; }
-  });
+  // Always start on the main (upload) page; a previously saved file is never auto-opened.
+  const [file, setFile] = useState(null);
   const [columnModalFile, setColumnModalFile] = useState(null);
 
-  const set = f => {
-    setFile(f);
-    try {
-      f ? localStorage.setItem("gmr_file", JSON.stringify(f)) : localStorage.removeItem("gmr_file");
-    } catch {}
-  };
+  try { localStorage.removeItem("gmr_file"); } catch {}
+  const set = f => setFile(f);
 
   return html`
-    ${file ? html`<${Workspace} key=${file.file_id} file=${file} onExit=${() => set(null)} onOpenColumns=${() => setColumnModalFile(file)} />` : html`<${Upload} onDone=${f => { set(f); setColumnModalFile(f); }} />`}
+    ${file ? html`<${Workspace} key=${file.file_id} file=${file} onExit=${() => set(null)} onOpenColumns=${() => setColumnModalFile(file)} onImported=${f => set(f)} />` : html`<${Upload} onDone=${f => { set(f); setColumnModalFile(f); }} onImported=${f => set(f)} />`}
     ${columnModalFile && html`<${ColumnSetupModal} file=${columnModalFile} onClose=${() => setColumnModalFile(null)} />`}
   `;
 }
 
-function Upload({ onDone }) {
+function Upload({ onDone, onImported }) {
   const [tab, setTab] = useState("file");
   const [drag, setDrag] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -340,6 +334,11 @@ function Upload({ onDone }) {
     try {
       const fd = new FormData();
       fd.append("file", f);
+      if (tab === "edited") {
+        const d = await getJSON("/api/files/import-edited", { method: "POST", body: fd });
+        onImported({ file_id: d.file_id, file_name: d.file_name, total_rows: d.total_rows });
+        return;
+      }
       const d = await getJSON("/api/files/upload", { method: "POST", body: fd });
       onDone({ file_id: d.file_id, file_name: d.file_name, total_rows: d.total_rows });
     } catch (e) { setErr(e.message); }
@@ -364,13 +363,14 @@ function Upload({ onDone }) {
 
     <div style="display:flex; justify-content:center; gap:8px; margin-top:16px;">
       <button class=${"btn sm " + (tab === "file" ? "pri" : "")} onClick=${() => setTab("file")}>Upload Excel File</button>
+      <button class=${"btn sm " + (tab === "edited" ? "pri" : "")} onClick=${() => setTab("edited")}>Import Edited Excel</button>
       <button class=${"btn sm " + (tab === "paste" ? "pri" : "")} onClick=${() => setTab("paste")}>Paste Raw Text / Table</button>
     </div>
 
-    ${tab === "file" ? html`
+    ${tab === "file" || tab === "edited" ? html`
       <div class=${"drop" + (drag ? " drag" : "")} onDragOver=${e => { e.preventDefault(); setDrag(true); }} onDragLeave=${() => setDrag(false)} onDrop=${e => { e.preventDefault(); setDrag(false); sendFile(e.dataTransfer.files[0]); }}>
         ${busy ? html`<p class="mute">Ingesting workbook & preparing contexts...</p>` : html`
-          <p style="font-weight:600; margin-bottom:12px;">Drag and drop catalog file here</p>
+          <p style="font-weight:600; margin-bottom:12px;">${tab === "edited" ? "Drag and drop your edited Excel here (opens as a new file, Sr. no. ignored)" : "Drag and drop catalog file here"}</p>
           <button class="btn pri" onClick=${() => inp.current.click()}>Choose File</button>
         `}
         <input ref=${inp} type="file" hidden accept=".xlsx,.xls,.xlsb" onChange=${e => sendFile(e.target.files[0])} />
@@ -591,7 +591,7 @@ function ExportModal({ m, onClose, onGo }) {
   </div></div>`;
 }
 
-function Workspace({ file, onExit, onOpenColumns }) {
+function Workspace({ file, onExit, onOpenColumns, onImported }) {
   const id = file.file_id;
   const [job, setJob] = useState({ status: "IDLE", active_stage: "", completed_stages: [], progress_percent: 0, progress_counter: "", message: "", data_version: 0 });
   const [m, setM] = useState({ total: file.total_rows || 0, clean: 0, review_required: 0, blocked: 0, duplicates: 0, issue_clusters: {} });
@@ -622,10 +622,9 @@ function Workspace({ file, onExit, onOpenColumns }) {
     const formData = new FormData();
     formData.append("file", f);
     try {
-      const d = await getJSON(`/api/files/${id}/sync-excel`, { method: "POST", body: formData });
-      notify(d.message, d.invalid_taxonomies > 0 ? "err" : "ok");
-      reload();
-      refreshStatus();
+      if (!confirm("Importing replaces the current file's data with only the imported file's data. Continue?")) return;
+      const d = await getJSON(`/api/files/import-edited?replace_file_id=${encodeURIComponent(id)}`, { method: "POST", body: formData });
+      onImported({ file_id: d.file_id, file_name: d.file_name, total_rows: d.total_rows });
     } catch (err) {
       notify(err.message, "err");
     } finally {

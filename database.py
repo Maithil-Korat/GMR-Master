@@ -220,6 +220,12 @@ def save(
         )
 
 
+def delete_file(file_id: str) -> None:
+    with connect() as connection:
+        create_table(connection)
+        connection.execute("DELETE FROM raw_rows WHERE file_id = ?", (file_id,))
+
+
 def rows(file_id: str) -> list[dict[str, str]]:
     with connect() as connection:
         records = connection.execute(
@@ -251,8 +257,9 @@ def rows(file_id: str) -> list[dict[str, str]]:
     for record in records:
         result.append(
             {
-                "Sr. no.": str(record["sr_no"]),
                 **json.loads(record["source_row_json"]),
+                # Internal sequence always wins over any "Sr. no." column in the uploaded file.
+                "Sr. no.": str(record["sr_no"]),
                 "Universal_Raw_Context": record["universal_raw_context"],
                 "Parser Item Type": record["parser_candidate"],
                 "Parser Evidence": json.loads(record["parser_evidence_json"] or "[]"),

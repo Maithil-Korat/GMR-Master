@@ -608,9 +608,15 @@ async def paste_catalog_text(req: PasteIngestRequest) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=f"Failed to parse pasted text: {exc}")
 
 
-@app.post("/api/files/{file_id}/sync-excel")
-async def sync_excel_edits(file_id: str, file: UploadFile = File(...)) -> dict[str, Any]:
-    suffix = Path(file.filename or "").suffix.lower()
+@app.post("/api/files/import-edited")
+async def import_edited_excel(
+    file: UploadFile = File(...),
+    replace_file_id: str | None = Query(None),
+) -> dict[str, Any]:
+    """Import an edited Excel as a brand-new file. Rows are used exactly as given (Sr. no. is ignored);
+    recognised columns (title, brand, taxonomy, ...) are applied as edits. The replaced file's rows are removed."""
+    original_name = file.filename or "Imported_Catalog.xlsx"
+    suffix = Path(original_name).suffix.lower()
     if suffix not in {".xlsx", ".xls", ".xlsb"}:
         raise HTTPException(status_code=400, detail="Only Excel files (.xlsx, .xls, .xlsb) are supported.")
 
@@ -618,7 +624,7 @@ async def sync_excel_edits(file_id: str, file: UploadFile = File(...)) -> dict[s
         shutil.copyfileobj(file.file, tmp)
         tmp_path = Path(tmp.name)
 
-    def _process_sync() -> tuple[int, int, list[str]]:
+    def _process_sync(file_id: str) -> tuple[int, int, list[str]]:
         engine = "openpyxl" if suffix == ".xlsx" else ("xlrd" if suffix == ".xls" else "pyxlsb")
         df = pd.read_excel(tmp_path, dtype=str, engine=engine).fillna("")
         tree = taxonomy_v2.TaxonomyTree.get_instance()
@@ -631,7 +637,6 @@ async def sync_excel_edits(file_id: str, file: UploadFile = File(...)) -> dict[s
                     return col_map[alias.casefold()]
             return None
 
-        sr_col = get_col("Sr. no.", "Sr. No.", "Sr No", "sr_no", "#")
         title_col = get_col("Cleaned Titles", "Cleaned Title", "Title")
         brand_col = get_col("Brand Name", "Brand")
         parent_col = get_col("Parent Company", "Parent")
@@ -662,9 +667,7 @@ async def sync_excel_edits(file_id: str, file: UploadFile = File(...)) -> dict[s
         with database.connect() as conn:
             database.create_table(conn)
             for idx, row in df.iterrows():
-                sr_no_val = str(row[sr_col]).strip() if sr_col else str(idx + 1)
-                if not sr_no_val:
-                    continue
+                sr_no_val = int(idx) + 1  # position in the imported file; its own Sr. no. column is ignored
                 db_record = conn.execute(
                     "SELECT content_pass2_json, attributes_pass2_json FROM raw_rows WHERE file_id = ? AND sr_no = ?",
                     (file_id, sr_no_val),
@@ -768,18 +771,28 @@ async def sync_excel_edits(file_id: str, file: UploadFile = File(...)) -> dict[s
         return updated_count, invalid_tax_count, detected_fields
 
     try:
-        count, bad_tax, fields_updated = await asyncio.to_thread(_process_sync)
-        metrics = await asyncio.to_thread(lambda: RowQueryService.get_metrics(database.rows(file_id)))
-        job_manager.bump_version(file_id, metrics=metrics)
+        res = await asyncio.to_thread(ingest.ingest, tmp_path, original_name)
+        new_id = res.file_id
+        count, bad_tax, fields_updated = await asyncio.to_thread(_process_sync, new_id)
+        job_manager.set(new_id, "IDLE", "INGEST", 100, "Edited workbook imported.")
+        job_manager.complete_stage(new_id, "FIELD_MAP")
+        metrics = await asyncio.to_thread(lambda: RowQueryService.get_metrics(database.rows(new_id)))
+        job_manager.bump_version(new_id, metrics=metrics)
+        if replace_file_id and replace_file_id != new_id:
+            await asyncio.to_thread(database.delete_file, replace_file_id)
         warn = f" ({bad_tax} rows flagged: taxonomy not in all_categories.xlsx)" if bad_tax else ""
+        fields = f" ({', '.join(fields_updated)})" if fields_updated else ""
         return {
-            "message": f"Synced {count} rows ({', '.join(fields_updated)}){warn}.",
-            "updated_rows": count,
+            "message": f"Imported {res.row_count} rows{fields}{warn}.",
+            "file_id": new_id,
+            "file_name": res.file_name,
+            "total_rows": res.row_count,
+            "columns": list(res.columns),
             "invalid_taxonomies": bad_tax,
             "fields_synced": fields_updated,
         }
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=f"Failed to sync Excel file: {exc}")
+        raise HTTPException(status_code=400, detail=f"Failed to import Excel file: {exc}")
     finally:
         tmp_path.unlink(missing_ok=True)
 
